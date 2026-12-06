@@ -1,0 +1,21 @@
+# docker compose up -d --build   (from this folder)
+services:
+  versus:
+    build: .
+    container_name: coh-versus
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      # Pages that may connect. Pages on localhost are always allowed. "*" allows any page.
+      ALLOWED_ORIGINS: "https://utopick.github.io"
+      # Set to 1 when a reverse proxy (Caddy, nginx, Traefik) sits in front, so limits count real addresses.
+      TRUST_PROXY: "0"
+    # The database (names, friends, blocks, scores) lives in this volume; the rest of the disk is read-only.
+    volumes:
+      - versus-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  versus-data:

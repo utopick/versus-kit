@@ -1,0 +1,16 @@
+{
+  "name": "versus-kit-server",
+  "version": "1.0.0",
+  "description": "Matchmaking, relay, friends, blocks and scoreboards for small browser games, with no communication between players.",
+  "license": "MIT",
+  "private": true,
+  "main": "server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test --test-force-exit test/*.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
