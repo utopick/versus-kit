@@ -26,8 +26,10 @@
     try { const u = new URL(s); return u.protocol === "ws:" || u.protocol === "wss:" ? u.href : ""; } catch (e) { return ""; }
   }
   const hex = (n) => Array.from(root.crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, "0")).join("");
-  /** A real name from a friend: no control or direction characters, 24 at most. */
-  const clean = (s) => String(s == null ? "" : s).replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, "").trim().slice(0, 24);
+  /** A real name from a friend: letters, marks, digits, spaces and . ' - only (no markup, control, direction or invisible
+     characters), 2 marks in a row at most, 24 characters at most. The server applies the same rule. */
+  const clean = (s) => Array.from(typeof s === "string" ? s.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}\p{Zs}.'\u2019-]/gu, "")
+    .replace(/(\p{M}{2})\p{M}+/gu, "$1").replace(/\s+/g, " ").trim() : "").slice(0, 24).join("").trim();
   /** A public name as the server sent it, only if it has the three-word shape. */
   const pub = (n) => (typeof n === "string" && NAME.test(n) ? n : "");
 
@@ -75,10 +77,10 @@
           return emit("start", { you: m.you === 1 ? 1 : 0, seed: m.seed | 0, mode: k.mode, rival: k.rival });
         }
         case "m":
-          if (!m.d || typeof m.d !== "object" || typeof m.d.k !== "string") return;
+          if (!m.d || typeof m.d !== "object" || !/^[a-z0-9]{1,8}$/.test(m.d.k)) return; // the server's rule for message names
           k.last[m.d.k] = m.d;
           return emit("msg", m.d);
-        case "left": return emit("left", { live: !!m.live, ms: +m.ms || 0, stats: k.last });
+        case "left": return emit("left", { live: !!m.live, ms: Number.isFinite(m.ms) && m.ms > 0 ? m.ms : 0, stats: k.last });
         case "friended":
           if (!ID.test(m.id)) return;
           say({ t: "real", name: clean(o.realName ? o.realName() : "") });
@@ -103,8 +105,8 @@
           const row = (r) => ({ name: pub(r && r.name) || "?", wins: n(r && r.wins), losses: n(r && r.losses), played: n(r && r.played) });
           return emit("top", { list: (Array.isArray(m.list) ? m.list : []).slice(0, 50).map(row), me: m.me && typeof m.me === "object" ? { ...row({ ...m.me, name: k.name }), rank: n(m.me.rank) } : null });
         }
-        case "err": return emit("err", { e: typeof m.e === "string" ? m.e : "" });
-        case "code": return emit("code", { code: String(m.code || "").replace(/[^A-Z0-9]/g, "").slice(0, 4) });
+        case "err": return emit("err", { e: typeof m.e === "string" && /^[a-z]{1,12}$/.test(m.e) ? m.e : "" });
+        case "code": return emit("code", { code: typeof m.code === "string" ? m.code.replace(/[^A-Z0-9]/g, "").slice(0, 4) : "" });
         case "rec": return emit("rec", { ok: m.ok === true });
         case "wait": case "again": case "fask": return emit(m.t, {});
       }

@@ -15,15 +15,17 @@ Nothing else passes: no chat, no emotes, no pictures or avatars, no player-chose
 
 ## The one exception: friends' real names
 
-When two players have met through a code match (so they already know each other well enough to share a code outside the game) and both press **Add friend**, each device sends its player's local name to the other once. The server forwards it right then, only between those two, at most 24 characters with control and text-direction characters removed, and never writes it down. Each device keeps the friend's real name locally and forgets it when the friendship ends. Random matches never show it, even between friends.
+When two players have met through a code match (so they already know each other well enough to share a code outside the game) and both press **Add friend**, each device sends its player's local name to the other once. The server forwards it right then, only between those two and only while they are still friends, and never writes it down. It keeps letters, accent marks, digits, spaces and `. ' -` only (so no markup, no control, text-direction or invisible characters, and at most two accent marks in a row), cut to 24 characters, and the browser module applies the same rule to what it receives. Each device keeps the friend's real name locally and forgets it when the friendship ends. Random matches never show it, even between friends.
 
 ## Things the server enforces
 
 - **No direct connection.** Every match goes through the server, so neither player learns the other's IP address. There is no WebRTC, STUN or TURN.
 - **Blocks.** Blocking is silent and immediate. Two players where either has blocked the other are never paired by code, at random or as friends, and a block ends their friendship. A blocked player's attempt to join a code looks exactly like a wrong code, so the block is not revealed.
 - **Friendships** need both players to press Add friend during a code match. Removing a friend works from either side.
-- **Identities** are a random id and a secret made on the device. The server keeps only a hash of the secret, so its database can't be used to take over a name. It stores no IP address and no real name, and its rate limits live in memory only.
-- **Origins.** Only the game pages listed in `ALLOWED_ORIGINS` (and pages on localhost) can open a socket.
+- **Identities** are a random id and a secret made on the device. The server keeps only a hash of the secret, so its database can't be used to take over a name, and compares it in constant time. It stores no IP address and no real name, its rate limits live in memory only, and its log holds events and counts, never a secret, an address or a real name.
+- **No repeated signals.** A rematch request, an Add friend request and an invitation are content-free, but pressed over and over they could still tap out a code, so the rival gets each request once per round and at most three invitations a minute from the same friend.
+- **Origins.** Only the game pages listed in `ALLOWED_ORIGINS` (and pages on localhost) can open a socket. This keeps other web pages out, but a script outside a browser can send any `Origin` it likes, so the server treats every socket the same way: everything it says is checked against the same rules whatever its origin. There are no cookies, so a foreign page could not borrow a player's identity anyway.
+- **The scoreboard** is protected against farming as far as a server can without knowing who people are. A result counts only when both sides agree (or under the disconnect rule), only for a round of at least 20 seconds, never between two identities on the same address, at most 5 times a day between the same two players and for at most 50 wins a day per player. The limits are settings in [SERVER.md](SERVER.md).
 
 ## The word lists
 
@@ -39,3 +41,6 @@ No system like this can make communication impossible, only very hard and very s
 - **Codes and invitations.** A code match or a friend invitation means the two players already know each other outside the game; versus-kit doesn't try to judge that relationship. The real-name exchange is limited to this case.
 - **A different server.** The guarantees hold for a server that runs this code. A game pointed at someone else's server could receive anything that fits the browser module's checks, for example a public name in the right shape built from other words. Games should only ever default to a server their developer runs.
 - **Who is behind a name.** The kit doesn't know anyone's age or identity, and it can't stop someone from creating many names (it only limits new identities per address per hour). Blocking is per identity.
+- **What a block reveals.** A block is never announced, and a blocked player's join looks like a wrong code. A friendship does end with a block, though, so the blocked friend sees the friendship gone from their list, which looks the same as being removed as a friend.
+- **Guessing a code.** Codes have four characters from 31, so with many codes open a stranger who tries codes could, rarely, land in someone's code match. Tries are limited to 12 a minute per address, a stranger can't become a friend unless both press Add friend, and the real-name exchange needs that friendship.
+- **Scores from people with many addresses.** Someone with many addresses and many identities can still win a little against their own identities each day, and a loser who leaves after the winner has reported avoids the loss. The daily limits keep this small; a server can't tell who is really playing.

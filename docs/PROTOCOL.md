@@ -17,10 +17,10 @@ The first message is always `hello`. The server answers `me`, or an error.
 | From the game | Answer |
 |---|---|
 | `{t:"hello", v:1, game, id, secret}` | `{t:"me", id, name, words}`. `name` is `null` until the player picks one; `words` are the three lists. A new id is registered on the spot. |
-| `{t:"name", w:[animal, thing, nature]}` | `{t:"me", id, name}`, or the error `taken` (someone has it) or `name` (not three words from the lists). |
+| `{t:"name", w:[animal, thing, nature]}` | `{t:"me", id, name}`, or the error `taken` (someone has it), `name` (not three words from the lists) or `slow` (more than 10 tries in an hour). |
 | `{t:"ping"}` | `{t:"pong"}` |
 
-If the same identity connects again elsewhere, the older socket gets the error `elsewhere` and is closed.
+If the same identity connects again elsewhere, the older socket gets the error `elsewhere` and is closed, and nothing more it sends is read. Until a player has a public name, `name` and `cancel` are all they can send; anything else gets the error `noname`. A socket that hasn't said `hello` within 10 seconds is closed. An identity that never picks a name is forgotten after a day, and registered again on the spot if it comes back.
 
 ## Finding a match
 
@@ -31,7 +31,7 @@ These need a name. While a player waits or plays they get `busy` for another try
 | `{t:"host", card}` | `{t:"code", code}`: four characters from `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, valid once, for 10 minutes, then `expired`. |
 | `{t:"join", code, card}` | both players get `start`, or `nocode`. A wrong code, a used code, another game's code and a player who blocked you (or whom you blocked) all look the same. 12 tries a minute per address, then `slow`. |
 | `{t:"queue", key, card}` | `{t:"wait", mode:"random"}`, then `start` when someone with the same game and key comes along. The key must fit the game's `key` field, otherwise `key`. |
-| `{t:"fwait", card, id?}` | `{t:"wait", mode:"friend"}`, then `start` with the first friend who is also waiting. With an `id`, only that friend, who gets `{t:"invited", id, name}` if they are online; `nofriend` if you are not friends. |
+| `{t:"fwait", card, id?}` | `{t:"wait", mode:"friend"}`, then `start` with the first friend who is also waiting. With an `id`, only that friend, who gets `{t:"invited", id, name}` if they are online (at most 3 a minute from the same friend); `nofriend` if you are not friends. |
 | `{t:"cancel"}` | stops waiting (no answer) |
 
 `start` is `{t:"start", you: 0 or 1, seed, mode: "code" | "random" | "friend", rival: {id, name, card}}`. The rival's `name` is their public name; in code and friend matches the browser module adds `real` when it knows the friend's real name, and in random matches it never does.
@@ -41,13 +41,15 @@ These need a name. While a player waits or plays they get `busy` for another try
 | From the game | What happens |
 |---|---|
 | `{t:"m", d:{k, ...}}` | `d` is checked against the game's schema and passed on as `{t:"m", d}`. Anything that doesn't fit is dropped without a word. |
-| `{t:"result", win}` | When both have reported, the result counts if exactly one says `win: true`, and both get `{t:"rec", ok}`. See the disconnect rule below. One result per round. |
-| `{t:"again"}` | The rival gets `{t:"again"}`; when both have sent it, a new round starts with a new `start`. |
+| `{t:"result", win}` | When both have reported, the result counts if exactly one says `win: true` and the round ran at least 20 seconds (`MIN_ROUND_MS`), and both get `{t:"rec", ok}`. See the disconnect rule and the limits below. One result per round. |
+| `{t:"again"}` | The rival gets `{t:"again"}` (once a round); when both have sent it, a new round starts with a new `start`. |
 | `{t:"leave"}` | The rival gets `{t:"left", why, live, ms}`, also when a socket just closes (`why: "gone"`). `live` is true when neither had reported a result yet, and `ms` is how long the round had been running. |
-| `{t:"friend"}` | Add friend, only in a code match. The rival gets `{t:"fask"}`; when both have sent it, the friendship is saved and both get `{t:"friended", id, name}`. |
-| `{t:"real", name}` | Right after `friended`, each side may send its real name once, at most 24 characters. The rival gets `{t:"real", id, name}`. The server does not store it. |
+| `{t:"friend"}` | Add friend, only in a code match. The rival gets `{t:"fask"}` (once); when both have sent it, the friendship is saved and both get `{t:"friended", id, name}`. |
+| `{t:"real", name}` | Right after `friended`, each side may send its real name once: letters, accent marks, digits, spaces and `. ' -`, at most 24 characters (anything else is removed). The rival gets `{t:"real", id, name}` if they are still friends. The server does not store it. |
 
 **The disconnect rule.** When a rival leaves a live round, the game keeps playing against its own AI. If the remaining player then reports a win, it counts (a win for them, a loss for the one who left) only if the round had been running at least 20 seconds when the rival left (`COUNT_AFTER_MS`). A loss against the AI doesn't count for anyone.
+
+**What never counts.** Whatever the players report, a result is not saved when both identities are on the same address (unless `SAME_ADDRESS_COUNTS` is on), when the same two players already have 5 counted results in the last 24 hours (`PAIR_PER_DAY`), or when the winner already has 50 counted wins in that time (`WINS_PER_DAY`). Both players then get `rec` with `ok: false`.
 
 ## Friends, blocks and scores
 
@@ -55,7 +57,7 @@ These need a name. While a player waits or plays they get `busy` for another try
 |---|---|
 | `{t:"lists"}` | `{t:"lists", friends:[{id, name, online}], blocks:[{id, name}]}` |
 | `{t:"unfriend", id}` | the friendship is removed for both |
-| `{t:"block", id}` | saved, and a friendship between the two ends. The blocked player is not told. From then on the two are never paired by code, at random or as friends. |
+| `{t:"block", id}` | saved (up to 500 per player), and a friendship between the two ends. The blocked player is not told. From then on the two are never paired by code, at random or as friends. |
 | `{t:"unblock", id}` | the block is removed |
 | `{t:"top"}` | `{t:"top", list:[{name, wins, losses, played}], me:{rank, wins, losses, played} or null}`, the top 20 of this game |
 
@@ -63,7 +65,7 @@ These need a name. While a player waits or plays they get `busy` for another try
 
 ## Errors
 
-Errors are `{t:"err", e}`: `hello` (say hello first), `game` (unknown game), `update` (unknown protocol version), `id`, `secret` (that id belongs to someone else), `slow`, `full`, `busy`, `noname`, `name`, `taken`, `nocode`, `expired`, `key`, `nofriend`, `elsewhere`. The browser module adds three of its own before connecting: `noserver`, `insecure` (a `ws://` address from an `https://` page) and `address`.
+Errors are `{t:"err", e}`: `hello` (say hello first), `game` (unknown game), `update` (unknown protocol version), `id`, `secret` (that id belongs to someone else), `slow`, `full`, `busy`, `noname`, `name`, `taken`, `nocode`, `expired`, `key`, `nofriend`, `elsewhere`. A message the server can't use is dropped without an answer. The browser module adds three of its own before connecting: `noserver`, `insecure` (a `ws://` address from an `https://` page) and `address`.
 
 ## Old clients
 
@@ -79,7 +81,7 @@ Call of Hangul from before versus-kit opens with `host` or `join` instead of `he
 - `send(d)`, `result(win)`, `again()`, `leave()`.
 - `addFriend()`, `unfriend(id)`, `block(id)`, `unblock(id)`, `lists()`, `scores()`, `recent()` (the last 20 rivals met on this device) and `label(id, name)` (a friend's real name when known, otherwise the public name).
 
-Events, passed to `on(type, data)`: `me {name}`, `err {e}`, `close {was}`, `code {code}`, `wait`, `start {you, seed, mode, rival:{id, name, real, card}}`, `msg {k, ...}`, `left {live, ms, stats}` (`stats` is `last`, for the game's AI), `again`, `rec {ok}`, `fask`, `friend {id, name}`, `real {id, name}`, `lists {friends:[{id, name, real, online}], blocks}`, `invited {id, name, real}`, `top {list, me}`. The module sends the player's real name by itself after `friended`, stores friends' real names, and forgets one when that friendship is gone from `lists`.
+Events, passed to `on(type, data)`: `me {name}`, `err {e}`, `close {was}`, `code {code}`, `wait`, `start {you, seed, mode, rival:{id, name, real, card}}`, `msg {k, ...}`, `left {live, ms, stats}` (`stats` is `last`, for the game's AI), `again`, `rec {ok}`, `fask`, `friend {id, name}`, `real {id, name}`, `lists {friends:[{id, name, real, online}], blocks}`, `invited {id, name, real}`, `top {list, me}`. The module sends the player's real name by itself after `friended`, stores friends' real names, and forgets one when that friendship is gone from `lists`. It doesn't trust the server either: a public name is shown only if it has the three-word shape, real names go through the same character rule as on the server, numbers and codes are checked, and a match message is passed on only if its `k` looks like a message name. A game should still escape every name it puts in its page, and check the numbers of match messages and cards against its own ranges.
 
 ## The database
 
@@ -90,7 +92,7 @@ SQLite, one file (`DB_FILE`, `/data/versus.db` in Docker). Every table carries t
 | `players` | `game`, `id`, `hash` (of the secret), `name` (unique on the server), `made` |
 | `friends` | `game`, `a`, `b` (the two ids, smaller first), `made` |
 | `blocks` | `game`, `who`, `whom`, `made` |
-| `results` | `game`, `winner`, `loser`, `how` (`agree` or `left`), `at` |
+| `results` | `game`, `winner`, `loser`, `how` (`agree` or `left`), `at` (indexed by game, winner and time for the daily limits) |
 | `scores` | `game`, `id`, `wins`, `losses` |
 
 No IP address and no real name is ever written. The schema version is SQLite's `user_version`; `server/db.js` has one migration per version and applies the missing ones when the server starts, so an older file keeps loading. A file from a newer server is refused rather than damaged.

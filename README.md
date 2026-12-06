@@ -10,6 +10,7 @@ It is built around one rule: players cannot communicate. There is no chat, no em
 - `server/` is the server: Node with the `ws` package, and SQLite through Node's own `node:sqlite`. `server/games/` holds one schema file per game, and `server/words.js` the three word lists.
 - `docs/PROTOCOL.md` describes the messages, the database and how to add a game; `docs/SERVER.md` describes how to run and update the server; `docs/SAFETY.md` covers what players can and cannot send each other.
 - `tests/kit.test.js` runs the browser module against a real server in Node, and `server/test/` tests the server itself.
+- `SECURITY.md` says how to report a security problem privately.
 
 ## Trying it
 

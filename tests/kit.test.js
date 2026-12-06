@@ -86,3 +86,38 @@ test("no server set, or a plain ws address from an https page, is reported", () 
   assert.equal(VersusKit.url("ftp://x"), "");
   k.close();
 });
+
+test("a hostile server can't push markup, invisible characters or prototype keys through the module", async () => {
+  const { WebSocketServer } = require("../server/node_modules/ws");
+  const fake = new WebSocketServer({ port: 0 });
+  await new Promise((ok) => fake.on("listening", ok));
+  const id = "c".repeat(32), bad = "<img src=x onerror=alert(1)>";
+  fake.on("connection", (ws) => {
+    const say = (m) => ws.send(JSON.stringify(m));
+    say({ t: "me", name: bad, words: [["Otter", bad], ["Fork"], ["Daisy"]] });
+    say({ t: "start", you: 1, seed: "x", mode: bad, rival: { id, name: bad + "_A_B", card: {} } });
+    say({ t: "m", d: { k: "__proto__", w: 1 } });
+    say({ t: "m", d: { k: "s", w: 2 } });
+    say({ t: "real", id, name: "<b>Eve</b>‮​" });
+    say({ t: "err", e: "__proto__" });
+    say({ t: "code", code: { toString: 1 } });
+    say({ t: "left", live: true, ms: -5 });
+    say({ t: "top", list: [{ name: bad, wins: "9", losses: -1 }], me: null });
+  });
+  const store = new Map(), ev = [];
+  const st = { getItem: (x) => (store.has(x) ? store.get(x) : null), setItem: (x, v) => store.set(x, v) };
+  const h = VersusKit.create({ game: "coh", server: "127.0.0.1:" + fake.address().port, profile: "p", store: st, on: (t, d) => ev.push([t, d]) });
+  h.open();
+  await new Promise((ok) => setTimeout(ok, 300));
+  const get = (t) => ev.filter((e) => e[0] === t).map((e) => e[1]);
+  assert.equal(get("me")[0].name, null, "a name without the three-word shape is not shown");
+  assert.deepEqual(h.words, [["Otter"], ["Fork"], ["Daisy"]]);
+  assert.equal(get("start")[0].rival.name, "?"); assert.equal(get("start")[0].mode, "code");
+  assert.deepEqual(get("msg"), [{ k: "s", w: 2 }], "a message named __proto__ is dropped");
+  assert.equal(Object.getPrototypeOf(h.last), Object.prototype);
+  assert.equal(get("real")[0].name, "bEveb");
+  assert.equal(get("err")[0].e, ""); assert.equal(get("code")[0].code, "");
+  assert.equal(get("left")[0].ms, 0);
+  assert.deepEqual(get("top")[0].list, [{ name: "?", wins: 0, losses: 0, played: 0 }]);
+  h.close(); fake.close();
+});

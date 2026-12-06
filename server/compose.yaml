@@ -4,12 +4,14 @@ services:
     build: .
     container_name: coh-versus
     restart: unless-stopped
+    # Only the reverse proxy should reach this port. If the proxy runs on this machine, "127.0.0.1:8787:8787" keeps it
+    # off the network; with TRUST_PROXY set, anyone who reaches the port directly could pick their own address.
     ports:
       - "8787:8787"
     environment:
       # Pages that may connect. Pages on localhost are always allowed. "*" allows any page.
       ALLOWED_ORIGINS: "https://utopick.github.io"
-      # Set to 1 when a reverse proxy (Caddy, nginx, Traefik) sits in front, so limits count real addresses.
+      # The number of reverse proxies in front (Nginx Proxy Manager, Caddy, Traefik: 1), so limits count real addresses.
       TRUST_PROXY: "0"
     # The database (names, friends, blocks, scores) lives in this volume; the rest of the disk is read-only.
     volumes:
@@ -17,5 +19,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
 volumes:
   versus-data:

@@ -12,6 +12,8 @@ const MIGRATIONS = [
    CREATE TABLE results (game TEXT NOT NULL, winner TEXT NOT NULL, loser TEXT NOT NULL, how TEXT NOT NULL, at INTEGER NOT NULL);
    CREATE TABLE scores (game TEXT NOT NULL, id TEXT NOT NULL, wins INTEGER NOT NULL DEFAULT 0, losses INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (game, id));
    CREATE INDEX scores_rank ON scores (game, wins DESC, losses);`,
+  // 2: the daily limits on counted results look up a player's recent wins
+  `CREATE INDEX results_winner ON results (game, winner, at);`,
 ];
 
 function openDb(file) {
@@ -21,6 +23,7 @@ function openDb(file) {
   if (v > MIGRATIONS.length) throw new Error(`${file} is from a newer server (schema ${v})`);
   for (let i = v; i < MIGRATIONS.length; i++) {
     db.exec("BEGIN");
+    // reposhield-ignore-next-line inj-cmd-js -- i is the loop counter: PRAGMA takes no bound parameters
     try { db.exec(MIGRATIONS[i]); db.exec(`PRAGMA user_version = ${i + 1}`); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
   }
   const q = (sql) => db.prepare(sql);
@@ -44,6 +47,10 @@ function openDb(file) {
     top: q(`SELECT p.name, s.wins, s.losses FROM scores s JOIN players p ON p.game = s.game AND p.id = s.id
             WHERE s.game = ? ORDER BY s.wins DESC, s.losses, p.name LIMIT ?`),
     mine: q("SELECT wins, losses FROM scores WHERE game = ? AND id = ?"),
+    pairCount: q("SELECT COUNT(*) AS n FROM results WHERE game = ?1 AND at > ?4 AND ((winner = ?2 AND loser = ?3) OR (winner = ?3 AND loser = ?2))"),
+    winCount: q("SELECT COUNT(*) AS n FROM results WHERE game = ? AND winner = ? AND at > ?"),
+    blockCount: q("SELECT COUNT(*) AS n FROM blocks WHERE game = ? AND who = ?"),
+    purge: q("DELETE FROM players WHERE name IS NULL AND made < ?"),
     above: q("SELECT COUNT(*) AS n FROM scores WHERE game = ?1 AND (wins > ?2 OR (wins = ?2 AND losses < ?3))"),
   };
   const tx = (fn) => { db.exec("BEGIN"); try { fn(); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; } };
@@ -64,6 +71,13 @@ function openDb(file) {
     blocks: (g, id) => s.blocks.all(g, id),
     result: (g, winner, loser, how) => tx(() => { s.result.run(g, winner, loser, how, Date.now()); s.win.run(g, winner); s.loss.run(g, loser); }),
     top: (g, n) => s.top.all(g, n).map((r) => ({ name: r.name, wins: r.wins, losses: r.losses, played: r.wins + r.losses })),
+    /** results between x and y (either way round) since `since` */
+    pairCount: (g, x, y, since) => s.pairCount.get(g, x, y, since).n,
+    winCount: (g, id, since) => s.winCount.get(g, id, since).n,
+    blockCount: (g, id) => s.blockCount.get(g, id).n,
+    /** Forgets identities that never picked a name (they can't have friends, blocks or scores); one that comes back
+     * is registered again on the spot. */
+    purge: (before) => s.purge.run(before).changes,
     rank(g, id) {
       const m = s.mine.get(g, id);
       return m ? { rank: s.above.get(g, m.wins, m.losses).n + 1, wins: m.wins, losses: m.losses, played: m.wins + m.losses } : null;

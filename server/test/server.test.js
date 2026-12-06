@@ -8,11 +8,12 @@ const TMP = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "vk-test
 process.env.ALLOWED_ORIGINS = "https://utopick.github.io";
 process.env.TRUST_PROXY = "1"; // each test client gets its own address, so the per-address limits stay out of the way
 process.env.DB_FILE = path.join(TMP, "test.db");
+process.env.WINS_PER_DAY = "7";
 const test = require("node:test");
 const assert = require("node:assert");
 const WebSocket = require("ws");
 const { server, wss, db } = require("../server.js");
-const { openDb } = require("../db.js");
+const { openDb, MIGRATIONS } = require("../db.js");
 const WORDS = require("../words.js");
 
 let url;
@@ -37,8 +38,8 @@ function client(origin = "https://utopick.github.io", ip = "10.0." + Math.floor(
 }
 let nameN = 0;
 /** A registered player with a fresh id and a unique three-word name. */
-async function player(game = "coh", id = crypto.randomBytes(16).toString("hex"), secret = crypto.randomBytes(32).toString("hex")) {
-  const ws = client();
+async function player(game = "coh", id = crypto.randomBytes(16).toString("hex"), secret = crypto.randomBytes(32).toString("hex"), ip) {
+  const ws = client(undefined, ip);
   await ws.ready;
   ws.say({ t: "hello", v: 1, game, id, secret });
   const me = await ws.next("me");
@@ -268,9 +269,11 @@ test("blocks: silent, end a friendship, and stop pairing in code, random and fri
   a.close(); b.close();
 });
 
-test("scores: a result counts when both agree, per game; the scoreboard ranks by wins", async () => {
+test("scores: a result counts when both agree, per game; the scoreboard ranks by wins", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const a = await player(), b = await player();
   await codeMatch(a, b);
+  t.mock.timers.tick(21000);
   a.say({ t: "result", win: true }); b.say({ t: "result", win: false });
   assert.deepEqual([(await a.next("rec")).ok, (await b.next("rec")).ok], [true, true]);
   // rematch, both claim the win: nothing counts
@@ -278,6 +281,7 @@ test("scores: a result counts when both agree, per game; the scoreboard ranks by
   await b.next("again");
   b.say({ t: "again" });
   await Promise.all([a.next("start"), b.next("start")]);
+  t.mock.timers.tick(21000);
   a.say({ t: "result", win: true }); b.say({ t: "result", win: true });
   assert.equal((await a.next("rec")).ok, false);
   a.say({ t: "result", win: false });
@@ -357,6 +361,10 @@ test("an old Call of Hangul still plays a code match with another old one, witho
 
 test("an old database file loads, keeps its data and is not migrated twice", () => {
   const file = path.join(TMP, "old.db");
+  const { DatabaseSync } = require("node:sqlite");
+  const v1 = new DatabaseSync(file); // a file from the first server, schema 1
+  v1.exec(MIGRATIONS[0] + "; PRAGMA user_version = 1;");
+  v1.close();
   const d1 = openDb(file);
   d1.addPlayer("coh", "a".repeat(32), "00");
   d1.setName("coh", "a".repeat(32), "Owl_Kite_Fern");
@@ -366,9 +374,161 @@ test("an old database file loads, keeps its data and is not migrated twice", () 
   assert.equal(d2.player("coh", "a".repeat(32)).name, "Owl_Kite_Fern");
   assert.equal(d2.rank("coh", "a".repeat(32)).wins, 1);
   d2.close();
-  const { DatabaseSync } = require("node:sqlite");
   const raw = new DatabaseSync(file);
-  assert.equal(raw.prepare("PRAGMA user_version").get().user_version, 1);
+  assert.equal(raw.prepare("PRAGMA user_version").get().user_version, MIGRATIONS.length);
   raw.exec("PRAGMA user_version = 99"); raw.close();
   assert.throws(() => openDb(file), /newer server/);
+});
+
+/* ---- security review fixes ---- */
+const port = () => server.address().port;
+/** true when the server still answers on a fresh socket */
+async function alive() { const p = client(); await p.ready; p.say({ t: "ping" }); await p.next("pong"); p.close(); return true; }
+/** a code match played for `ms`, then a agrees it won */
+async function playRound(t, a, b, ms = 21000) {
+  t.mock.timers.tick(ms);
+  a.say({ t: "result", win: true }); b.say({ t: "result", win: false });
+  const ok = (await a.next("rec")).ok; await b.next("rec");
+  return ok;
+}
+async function rematch(a, b) {
+  a.say({ t: "again" }); await b.next("again"); b.say({ t: "again" });
+  await Promise.all([a.next("start"), b.next("start")]);
+}
+
+test("hostile values don't crash the server: prototype keys, objects with a broken toString, odd URLs", async () => {
+  const id = crypto.randomBytes(16).toString("hex"), secret = crypto.randomBytes(32).toString("hex");
+  for (const game of ["__proto__", "constructor", "toString", "hasOwnProperty", { a: 1 }, 7]) {
+    const p = client(); await p.ready;
+    p.say({ t: "hello", v: 1, game, id, secret });
+    assert.equal((await p.next("err")).e, "game", JSON.stringify(game));
+    p.close();
+  }
+  const a = await player(), b = await player();
+  const bad = { toString: 1, valueOf: 1 }; // String() of this throws
+  a.say({ t: "join", code: bad });
+  assert.equal((await a.next("err")).e, "nocode");
+  await codeMatch(a, b);
+  a.say({ t: "friend" }); b.say({ t: "friend" });
+  await Promise.all([a.next("friended"), b.next("friended")]);
+  a.say({ t: "real", name: bad });
+  for (const m of [{ t: "__proto__" }, { t: "constructor" }, { t: "m", d: { k: "constructor" } }, { t: "m", d: { k: "hasOwnProperty" } },
+    { t: "m", d: JSON.parse('{"k":"s","__proto__":{"w":5}}') }, { t: "block", id: bad }, { t: "fwait", id: bad, card: bad }, { t: "queue", key: bad }]) a.say(m);
+  assert.ok(await alive());
+  for (const q of ["/top?game=__proto__", "/top?game=constructor", "/top", "//x/top?game=coh", "/%zz"]) {
+    const r = await fetch(`http://127.0.0.1:${port()}${q}`);
+    assert.ok(r.status === 404 || r.status === 200, q + " " + r.status);
+    assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+  }
+  assert.equal((await fetch(`http://127.0.0.1:${port()}/health`, { method: "POST" })).status, 405);
+  assert.ok(await alive());
+  a.close(); b.close();
+});
+
+test("real names: only letters, marks, digits and spaces pass, never markup or invisible characters", async () => {
+  const a = await player(), b = await player();
+  await codeMatch(a, b);
+  a.say({ t: "friend" }); b.say({ t: "friend" });
+  await Promise.all([a.next("friended"), b.next("friended")]);
+  a.say({ t: "real", name: "<b>Zoe</b>\u200b\u202e\u2028 Le\u0301\u0301\u0301\u0301" });
+  assert.equal((await b.next("real")).name, "bZoeb L\u00e9\u0301\u0301", "no <>/, no invisible or direction characters, 2 marks at most");
+  b.say({ t: "real", name: "김민준 O'Neil-Ruiz 😀" });
+  assert.equal((await a.next("real")).name, "김민준 O'Neil-Ruiz");
+  a.close(); b.close();
+});
+
+test("TRUST_PROXY takes the address the proxy added (right-most), not the one the client wrote", async () => {
+  const open = [];
+  for (let i = 0; i < 8; i++) { const c = client(undefined, `203.0.113.${i}, 10.66.0.1`); await c.ready; open.push(c); }
+  const ninth = client(undefined, "198.51.100.7, 10.66.0.1");
+  await assert.rejects(ninth.ready, /429/, "a spoofed first hop doesn't get around the limit");
+  // IPv6: one /64 is one address
+  for (let i = 0; i < 8; i++) { const c = client(undefined, `2001:db8:1:2::${i + 1}`); await c.ready; open.push(c); }
+  await assert.rejects(client(undefined, "2001:db8:1:2:ffff::9").ready, /429/);
+  open.forEach((c) => c.close());
+});
+
+test("a socket that never says hello is dropped", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const p = client(); await p.ready;
+  const closed = new Promise((ok) => p.on("close", ok));
+  t.mock.timers.tick(10001);
+  await closed;
+});
+
+test("a player without a public name can only pick one", async () => {
+  const p = client(); await p.ready;
+  p.say({ t: "hello", v: 1, game: "coh", id: crypto.randomBytes(16).toString("hex"), secret: crypto.randomBytes(32).toString("hex") });
+  await p.next("me");
+  for (const t of ["lists", "top", "block", "friend"]) { p.say({ t, id: "a".repeat(32) }); assert.equal((await p.next("err")).e, "noname", t); }
+  p.close();
+});
+
+test("renames are limited", async () => {
+  const p = await player();
+  for (let i = 0; i < 11; i++) p.say({ t: "name", w: [WORDS[0][i], WORDS[1][i], WORDS[2][40]] });
+  assert.equal((await p.next("err")).e, "slow", "the 11th rename within an hour");
+  p.close();
+});
+
+test("rematch and Add friend reach the rival once, not on every press; invitations are limited", async () => {
+  const a = await player(), b = await player();
+  await codeMatch(a, b);
+  a.say({ t: "again" }); a.say({ t: "again" }); a.say({ t: "friend" }); a.say({ t: "friend" });
+  await b.next("again"); await b.next("fask");
+  assert.ok(await b.none("again")); assert.ok(await b.none("fask"));
+  b.say({ t: "friend" });
+  await Promise.all([a.next("friended"), b.next("friended")]);
+  a.say({ t: "leave" }); b.say({ t: "leave" });
+  let n = 0;
+  for (let i = 0; i < 5; i++) { a.say({ t: "fwait", id: b.id, card }); await a.next("wait"); a.say({ t: "cancel" }); }
+  while (await b.next("invited", 300).then(() => true, () => false)) n++;
+  assert.equal(n, 3);
+  a.close(); b.close();
+});
+
+test("scores can't be farmed: short rounds, the same address, the same pair or one winner too often", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const a = await player(), b = await player(), c = await player();
+  await codeMatch(a, b);
+  assert.equal(await playRound(t, a, b, 3000), false, "a 3-second round doesn't count");
+  for (let i = 0; i < 5; i++) { await rematch(a, b); assert.equal(await playRound(t, a, b), true, "round " + i); }
+  await rematch(a, b);
+  assert.equal(await playRound(t, a, b), false, "a sixth result between the same two in a day doesn't count");
+  a.say({ t: "leave" }); b.say({ t: "leave" });
+  await codeMatch(a, c);
+  assert.equal(await playRound(t, a, c), true);
+  await rematch(a, c);
+  assert.equal(await playRound(t, a, c), true);
+  await rematch(a, c);
+  assert.equal(await playRound(t, a, c), false, "past WINS_PER_DAY (7 in this test) a win doesn't count");
+  a.say({ t: "top" });
+  assert.equal((await a.next("top")).me.wins, 7);
+  t.mock.timers.tick(864e5); // a day later the pair counts again
+  await rematch(a, c);
+  assert.equal(await playRound(t, a, c), true);
+  // two identities on one address: never counted, also through the disconnect rule
+  const x = await player(undefined, undefined, undefined, "10.200.0.9"), y = await player(undefined, undefined, undefined, "10.200.0.9");
+  await codeMatch(x, y);
+  assert.equal(await playRound(t, x, y), false);
+  await rematch(x, y);
+  t.mock.timers.tick(25000);
+  y.close(); await x.next("left");
+  x.say({ t: "result", win: true });
+  assert.equal((await x.next("rec")).ok, false);
+  [a, b, c, x].forEach((w) => w.close());
+});
+
+test("blocks per player are capped; unnamed identities are purged after a day", async () => {
+  const a = await player();
+  for (let i = 0; i < 500; i++) { const id = crypto.randomBytes(16).toString("hex"); db.addPlayer("coh", id, "00"); db.block("coh", a.id, id); }
+  const z = await player();
+  a.say({ t: "block", id: z.id });
+  a.say({ t: "lists" });
+  const l = await a.next("lists");
+  assert.equal(l.blocks.length, 500); assert.ok(!l.blocks.some((x) => x.id === z.id));
+  const before = db.purge(Date.now() + 1);
+  assert.ok(before >= 500, "the unnamed ones go");
+  assert.ok(db.player("coh", a.id) && db.player("coh", z.id), "named players stay");
+  a.close(); z.close();
 });
