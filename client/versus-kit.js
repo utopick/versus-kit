@@ -68,8 +68,9 @@
           return emit("me", { name: k.name });
         case "start": {
           const r = m.rival && typeof m.rival === "object" ? m.rival : {}, id = ID.test(r.id) ? r.id : "";
-          k.rival = { id, name: pub(r.name) || "?", real: real(id), card: r.card && typeof r.card === "object" ? r.card : {} };
           k.mode = ["code", "random", "friend"].includes(m.mode) ? m.mode : "code"; k.last = {};
+          // random matches show the public name only, even between friends
+          k.rival = { id, name: pub(r.name) || "?", real: k.mode === "random" ? "" : real(id), card: r.card && typeof r.card === "object" ? r.card : {} };
           if (id) { me.recent = [{ id, name: k.rival.name, t: Date.now() }, ...me.recent.filter((x) => x.id !== id)].slice(0, 20); save(); }
           return emit("start", { you: m.you === 1 ? 1 : 0, seed: m.seed | 0, mode: k.mode, rival: k.rival });
         }

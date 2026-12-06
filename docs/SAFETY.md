@@ -1,0 +1,41 @@
+# Safety: what players can and cannot send each other
+
+These games are played by children and by other people who could be hurt by a stranger reaching them, so versus-kit lets players compete without being able to communicate. This page says how, and where the limits are.
+
+## What reaches the other player
+
+In a match, the other player receives only these things:
+
+- **A public name** of three words, one from each list in `server/words.js`, such as `Otter_Kettle_Daisy`. The server accepts a name only if each word is in its list, and the browser module shows a name only if it has that three-word shape.
+- **The card** the game declares, such as Call of Hangul's language pair, castle and difficulty. Each field is a number, a true or false, a value from a fixed set, or a short code that matches a pattern written by the game's developer.
+- **The match messages** the game declares, built from the same kinds of fields. The server checks every message against the game's schema (`server/games/<id>.js`), removes fields that aren't declared, rounds numbers to two decimals, and drops a message whose type is unknown or whose declared field holds anything else. A modified client can't add a `text` field, can't send a string where a number belongs, and can't invent a message type.
+- **Events** with no content at all: the rival wants a rematch, wants to add you as a friend, has left, or invites you to play (that one carries only their id and public name).
+
+Nothing else passes: no chat, no emotes, no pictures or avatars, no player-chosen names, and no free text in any field. A player's local profile name and picture stay on their device.
+
+## The one exception: friends' real names
+
+When two players have met through a code match (so they already know each other well enough to share a code outside the game) and both press **Add friend**, each device sends its player's local name to the other once. The server forwards it right then, only between those two, at most 24 characters with control and text-direction characters removed, and never writes it down. Each device keeps the friend's real name locally and forgets it when the friendship ends. Random matches never show it, even between friends.
+
+## Things the server enforces
+
+- **No direct connection.** Every match goes through the server, so neither player learns the other's IP address. There is no WebRTC, STUN or TURN.
+- **Blocks.** Blocking is silent and immediate. Two players where either has blocked the other are never paired by code, at random or as friends, and a block ends their friendship. A blocked player's attempt to join a code looks exactly like a wrong code, so the block is not revealed.
+- **Friendships** need both players to press Add friend during a code match. Removing a friend works from either side.
+- **Identities** are a random id and a secret made on the device. The server keeps only a hash of the secret, so its database can't be used to take over a name. It stores no IP address and no real name, and its rate limits live in memory only.
+- **Origins.** Only the game pages listed in `ALLOWED_ORIGINS` (and pages on localhost) can open a socket.
+
+## The word lists
+
+The lists hold only plain, kid-safe nouns: animals, everyday things, and plants, weather and places in nature. They have no adjectives and no colours (so no colour can be paired with a word to make a slur), no numbers, no body parts and no food, and they leave out every word that is used as an insult or as slang (such as pig, rat, snake, cow, monkey, beaver, nuts, balls, rod, pole, bush, weed, pansy or peach). Since every name is just three such nouns in a fixed order, no pick can make a sentence or say anything. When you add a word, ask whether it could be an insult, slang, a slur, or rude next to any other word in the lists. Never remove a word, because names already taken use it; if one has to go, leave it in the list and change the server to refuse it in new names.
+
+## Limits that remain
+
+No system like this can make communication impossible, only very hard and very slow. These channels remain:
+
+- **Timing.** A player decides when to defeat a monster, so the moments when pressure rises on the other side could carry a slow code, like Morse. The server limits each socket to 30 messages a second, and the games don't show raw timing to the other player, but a patient pair of people who agreed on a code beforehand could still use it. They would already be in contact outside the game.
+- **Numbers.** Every numeric field carries a few bits. Two modified clients could use them to talk to each other, but an ordinary player's game never turns numbers into letters, so a stranger can't use them to reach an ordinary player. Games should still keep fields few and ranges tight, and should not draw positions the other side chooses freely (Call of Hangul stopped sending the positions of its monsters for that reason: someone could arrange them into letters).
+- **The name and the card.** Picking a public name, a castle or a language pair is a choice the other player sees. With three fixed lists and a few enums there is very little to say, and nothing that a word list could make offensive.
+- **Codes and invitations.** A code match or a friend invitation means the two players already know each other outside the game; versus-kit doesn't try to judge that relationship. The real-name exchange is limited to this case.
+- **A different server.** The guarantees hold for a server that runs this code. A game pointed at someone else's server could receive anything that fits the browser module's checks, for example a public name in the right shape built from other words. Games should only ever default to a server their developer runs.
+- **Who is behind a name.** The kit doesn't know anyone's age or identity, and it can't stop someone from creating many names (it only limits new identities per address per hour). Blocking is per identity.
