@@ -17,14 +17,13 @@ The container runs as the `node` user on a read-only filesystem with no Linux ca
 | `ALLOWED_ORIGINS` | `https://utopick.github.io` | Pages allowed to connect, comma separated. Pages on `localhost` are always allowed, and `*` allows any page. |
 | `TRUST_PROXY` | `0` | The number of reverse proxies in front, usually `1`, so the limits count real addresses. The address is read that many entries from the right of `X-Forwarded-For`, the part the proxies added, never from the left, which the client can write. |
 | `DB_FILE` | `/data/versus.db` | The database file. |
-| `MAX_ROOMS` | `500` | Open codes at once. |
+| `MAX_ROOMS` | `500` | Open codes at once, match and transfer codes together. |
 | `MAX_CONN_PER_IP` | `8` | Sockets from one address (an IPv6 address counts as its /64). |
 | `MAX_CONNS` | `2000` | Sockets in all. |
 | `COUNT_AFTER_MS` | `20000` | How far into a match a rival must leave for the remaining player's win to count. |
 | `MIN_ROUND_MS` | `20000` | How long a round must run for an agreed result to count. |
 | `PAIR_PER_DAY` | `5` | Counted results between the same two players in 24 hours. |
 | `WINS_PER_DAY` | `50` | Counted wins of one player in 24 hours. |
-| `SAME_ADDRESS_COUNTS` | `0` | Set it to `1` to count matches between two players on the same address. It is off because one person with two identities could otherwise score against themselves, but it also means that classmates or siblings behind one router don't score against each other. |
 | `PORT` | `8787` | The port inside the container. |
 
 ## HTTPS
@@ -51,8 +50,8 @@ The database creates or upgrades its tables when the server starts (one migratio
 
 ## Limits
 
-- Codes use 31 letters and digits (no I, L, O, 0 or 1), work once and last 10 minutes unanswered.
-- Joining a code is limited to 12 tries a minute per address, new identities to 20 an hour per address, new sockets to 60 a minute per address, and name changes to 10 an hour per player.
+- Codes use 31 letters and digits (no I, L, O, 0 or 1), work once and last 10 minutes unanswered. Match codes have 4 characters and transfer codes, which move a player to another device, have 8.
+- Joining a code is limited to 12 tries a minute per address, transfer codes to 5 an hour per player and 10 an hour per address, tries of a transfer code to 10 an hour per address, new identities to 20 an hour per address, new sockets to 60 a minute per address, and name changes to 10 an hour per player.
 - Messages are capped at 4 KB and 30 a second per socket. A socket that doesn't say hello within 10 seconds, stops answering pings for a minute, or stops reading what it is sent (256 KB waiting) is dropped.
 - A player can block up to 500 others, and identities that never picked a name are deleted after a day.
 - Pages from other sites are refused at the handshake. Since a script can claim any origin, this only keeps other web pages out; the rules above apply to every socket.

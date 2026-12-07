@@ -38,7 +38,7 @@ function client(origin = "https://utopick.github.io", ip = "10.0." + Math.floor(
 }
 let nameN = 0;
 /** A registered player with a fresh id and a unique three-word name. */
-async function player(game = "coh", id = crypto.randomBytes(16).toString("hex"), secret = crypto.randomBytes(32).toString("hex"), ip) {
+async function player(game = "coh", id = crypto.randomUUID(), secret = crypto.randomBytes(32).toString("hex"), ip) {
   const ws = client(undefined, ip);
   await ws.ready;
   ws.say({ t: "hello", v: 1, game, id, secret });
@@ -487,7 +487,7 @@ test("rematch and Add friend reach the rival once, not on every press; invitatio
   a.close(); b.close();
 });
 
-test("scores can't be farmed: short rounds, the same address, the same pair or one winner too often", async (t) => {
+test("scores can't be farmed: short rounds, the same pair or one winner too often; the same address counts", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const a = await player(), b = await player(), c = await player();
   await codeMatch(a, b);
@@ -507,15 +507,15 @@ test("scores can't be farmed: short rounds, the same address, the same pair or o
   t.mock.timers.tick(864e5); // a day later the pair counts again
   await rematch(a, c);
   assert.equal(await playRound(t, a, c), true);
-  // two identities on one address: never counted, also through the disconnect rule
+  // two identities on one address (siblings, classmates) count like anyone else, also through the disconnect rule
   const x = await player(undefined, undefined, undefined, "10.200.0.9"), y = await player(undefined, undefined, undefined, "10.200.0.9");
   await codeMatch(x, y);
-  assert.equal(await playRound(t, x, y), false);
+  assert.equal(await playRound(t, x, y), true);
   await rematch(x, y);
   t.mock.timers.tick(25000);
   y.close(); await x.next("left");
   x.say({ t: "result", win: true });
-  assert.equal((await x.next("rec")).ok, false);
+  assert.equal((await x.next("rec")).ok, true);
   [a, b, c, x].forEach((w) => w.close());
 });
 
@@ -531,4 +531,88 @@ test("blocks per player are capped; unnamed identities are purged after a day", 
   assert.ok(before >= 500, "the unnamed ones go");
   assert.ok(db.player("coh", a.id) && db.player("coh", z.id), "named players stay");
   a.close(); z.close();
+});
+
+/* ---- UUID identities and moving to another device ---- */
+test("identities: a new UUID that clashes gets idtaken; old 32-hex ids still work; a rename keeps the id", async () => {
+  const a = await player();
+  assert.match(a.id, /^[0-9a-f-]{36}$/);
+  const c = client(); await c.ready;
+  c.say({ t: "hello", v: 1, game: "coh", id: a.id, secret: crypto.randomBytes(32).toString("hex"), new: true });
+  assert.equal((await c.next("err")).e, "idtaken", "a brand-new id that exists is refused with its own code");
+  const id2 = crypto.randomUUID();
+  c.say({ t: "hello", v: 1, game: "coh", id: id2, secret: crypto.randomBytes(32).toString("hex"), new: true });
+  assert.equal((await c.next("me")).id, id2, "the retry with another UUID registers");
+  for (const id of ["A".repeat(32), "not-a-uuid", crypto.randomUUID().toUpperCase(), "0".repeat(36)]) {
+    const z = client(); await z.ready;
+    z.say({ t: "hello", v: 1, game: "coh", id, secret: "0".repeat(64) });
+    assert.equal((await z.next("err")).e, "id", id); z.close();
+  }
+  const old = await player("coh", crypto.randomBytes(16).toString("hex"));
+  assert.ok(old.name, "an identity from before UUIDs registers and names itself");
+  const before = a.id;
+  a.say({ t: "name", w: ["Owl", "Kite", "Moss"] });
+  const me = await a.next("me");
+  assert.equal(me.id, before); assert.equal(me.name, "Owl_Kite_Moss");
+  assert.equal(db.player("coh", before).name, "Owl_Kite_Moss");
+  [a, c, old].forEach((w) => w.close());
+});
+
+test("moving to another device: a one-time code, a new secret, the old one dead, friends and scores follow", async (t) => {
+  const a = await player(), b = await player(), stranger = await player();
+  // a friend and a score to carry along
+  await codeMatch(a, b);
+  a.say({ t: "friend" }); await b.next("fask"); b.say({ t: "friend" });
+  await Promise.all([a.next("friended"), b.next("friended")]);
+  db.result("coh", a.id, b.id, "agree");
+  a.say({ t: "leave" }); await b.next("left");
+  a.say({ t: "xfer", real: { [b.id]: "Bo<b>", [stranger.id]: "Not a friend", nope: "x", ["__proto__"]: "y" } });
+  const { code } = await a.next("xcode");
+  assert.match(code, /^[A-HJKMNP-Z2-9]{8}$/);
+  // wrong codes: refused, and limited per address
+  const n = client(undefined, "10.77.0.1"); await n.ready;
+  for (let i = 0; i < 9; i++) { n.say({ t: "xtake", v: 1, game: "coh", code: "AAAA" + i }); assert.equal((await n.next("err")).e, "nocode"); }
+  n.say({ t: "xtake", v: 1, game: "coh", code: "BBBBBBBB" }); assert.equal((await n.next("err")).e, "nocode");
+  n.say({ t: "xtake", v: 1, game: "coh", code });
+  assert.equal((await n.next("err")).e, "slow", "the 11th try in an hour from one address is refused, even with the right code");
+  n.close();
+  // the right code from another device: the same id, a new secret, the public name; the old device is told
+  const d = client(); await d.ready;
+  d.say({ t: "xtake", v: 1, game: "coh", code: code.toLowerCase().replace(/(....)/, "$1-") });
+  const x = await d.next("xid");
+  assert.equal(x.id, a.id); assert.notEqual(x.secret, a.secret); assert.match(x.secret, /^[0-9a-f]{64}$/);
+  assert.deepEqual(x.real, { [b.id]: "Bob" }, "real names: friends only, cleaned");
+  assert.equal((await d.next("me")).name, a.name);
+  await a.next("moved");
+  // single use
+  const e = client(); await e.ready;
+  e.say({ t: "xtake", v: 1, game: "coh", code }); assert.equal((await e.next("err")).e, "nocode");
+  // the old secret is dead, the new one works
+  e.say({ t: "hello", v: 1, game: "coh", id: a.id, secret: a.secret });
+  assert.equal((await e.next("err")).e, "secret");
+  d.say({ t: "lists" });
+  assert.deepEqual((await d.next("lists")).friends.map((f) => f.id), [b.id]);
+  d.say({ t: "top" });
+  assert.equal((await d.next("top")).me.wins, 1);
+  d.close();
+  const f = client(); await f.ready;
+  f.say({ t: "hello", v: 1, game: "coh", id: a.id, secret: x.secret });
+  assert.equal((await f.next("me")).name, a.name);
+  // a code dies with the socket that showed it, and after 10 minutes
+  f.say({ t: "xfer" });
+  const c2 = (await f.next("xcode")).code;
+  f.say({ t: "cancel" });
+  await new Promise((ok) => setTimeout(ok, 50));
+  e.say({ t: "xtake", v: 1, game: "coh", code: c2 }); assert.equal((await e.next("err")).e, "nocode", "cancelled");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  f.say({ t: "xfer" });
+  const c3 = (await f.next("xcode")).code;
+  t.mock.timers.tick(10 * 60 * 1000 + 1);
+  e.say({ t: "xtake", v: 1, game: "coh", code: c3 }); assert.equal((await e.next("err")).e, "nocode", "expired");
+  t.mock.timers.reset();
+  // codes per identity are limited (5 an hour; 3 used above, counting the first)
+  f.say({ t: "cancel" });
+  for (let i = 0; i < 2; i++) { f.say({ t: "xfer" }); await f.next("xcode"); f.say({ t: "cancel" }); }
+  f.say({ t: "xfer" }); assert.equal((await f.next("err")).e, "slow");
+  [b, stranger, e, f].forEach((w) => w.close());
 });

@@ -25,7 +25,6 @@ const MAX_CONNS = +env("MAX_CONNS", 2000); // sockets in all
 const MIN_ROUND_MS = +env("MIN_ROUND_MS", 20000); // an agreed result counts only for a round at least this long
 const PAIR_PER_DAY = +env("PAIR_PER_DAY", 5); // counted results between the same two players in 24 hours
 const WINS_PER_DAY = +env("WINS_PER_DAY", 50); // counted wins of one player in 24 hours
-const SAME_ADDRESS_COUNTS = env("SAME_ADDRESS_COUNTS", "0") === "1"; // two players on one address: no score by default
 const DB_FILE = env("DB_FILE", path.join(__dirname, "versus.db"));
 const COUNT_AFTER_MS = +env("COUNT_AFTER_MS", 20000); // a match left before this doesn't count for anyone
 const WAIT_MS = 10 * 60 * 1000; // an unanswered code lives 10 minutes
@@ -34,7 +33,10 @@ const HELLO_MS = 10000; // a socket must say hello (or host/join, an old client)
 const MAX_BUFFER = 256 * 1024; // a client that stops reading is dropped once this much waits for it
 const MAX_BLOCKS = 500; // per player
 const CODE_ABC = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no I, L, O, 0, 1
-const ID = /^[0-9a-f]{32}$/, SECRET = /^[0-9a-f]{64}$/;
+const XCODE_LEN = 8; // transfer codes: 31^8, about 8.5e11 (see "Moving to another device" in docs/PROTOCOL.md)
+const MAX_REAL = 200; // friends' real names carried along in one transfer
+// An identity id: a UUID made by crypto.randomUUID() in the browser, or the 32 hex characters of identities made before.
+const ID = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/, SECRET = /^[0-9a-f]{64}$/;
 
 const GAMES = Object.create(null); // no prototype, so "__proto__" or "toString" is not a game
 for (const f of fs.readdirSync(path.join(__dirname, "games")).filter((f) => f.endsWith(".js")).sort()) {
@@ -45,6 +47,7 @@ const db = openDb(DB_FILE);
 
 const online = new Map(); // "game id" -> socket of that player
 const rooms = new Map(); // code -> { ws, made }
+const xfers = new Map(); // transfer code -> { ws, made, real }: the identity of ws moves to whoever brings the code
 const queues = new Map(); // "game key" -> Set of sockets waiting for a random rival
 const fwait = new Set(); // sockets waiting for a friend
 const conns = new Map(); // ip -> open sockets
@@ -88,11 +91,11 @@ function tooMany(kind, who, max, ms) {
   list.push(now);
   return false;
 }
-function newCode() {
+function newCode(len = 4) {
   for (let n = 0; n < 50; n++) {
     let c = "";
-    for (let i = 0; i < 4; i++) c += CODE_ABC[crypto.randomInt(CODE_ABC.length)];
-    if (!rooms.has(c)) return c;
+    for (let i = 0; i < len; i++) c += CODE_ABC[crypto.randomInt(CODE_ABC.length)];
+    if (!rooms.has(c) && !xfers.has(c)) return c;
   }
   return null;
 }
@@ -115,6 +118,7 @@ function unwait(ws) {
   if (!w) return;
   ws.wait = null;
   if (w.kind === "code") rooms.delete(w.code);
+  else if (w.kind === "xfer") xfers.delete(w.code);
   else if (w.kind === "queue") w.q.delete(ws);
   else fwait.delete(ws);
 }
@@ -156,16 +160,23 @@ function result(ws, win) {
   else return;
   for (const p of to) if (p.match === m || p === ws) send(p, { t: "rec", ok });
 }
-/** Saves a result unless it looks farmed: the same identity twice, two players on one address, the same pair too
- * often in a day, or one player winning too often in a day. false when it is not counted. */
+/** Saves a result unless it looks farmed: the same identity twice, the same pair too often in a day, or one player
+ * winning too often in a day. Two players on one address count normally (siblings, classmates). false when not counted. */
 function record(m, winSide, how) {
   const w = m.p[winSide], l = m.p[1 - winSide], g = m.game, day = Date.now() - 864e5;
-  const why = w.me.id === l.me.id ? "self" : !SAME_ADDRESS_COUNTS && w.ip === l.ip ? "address"
-    : db.pairCount(g, w.me.id, l.me.id, day) >= PAIR_PER_DAY ? "pair" : db.winCount(g, w.me.id, day) >= WINS_PER_DAY ? "wins" : "";
+  const why = w.me.id === l.me.id ? "self" : db.pairCount(g, w.me.id, l.me.id, day) >= PAIR_PER_DAY ? "pair" : db.winCount(g, w.me.id, day) >= WINS_PER_DAY ? "wins" : "";
   if (why) { log("result", g, how, "not counted:", why); return false; }
   db.result(g, w.me.id, l.me.id, how);
   log("result", g, how);
   return true;
+}
+
+/** The socket now speaks for this identity; an older socket of the same identity is closed. */
+function login(ws, g, id, name) {
+  ws.g = g; ws.me = { id, name };
+  const k = g.id + " " + id, old = online.get(k);
+  if (old && old !== ws) { err(old, "elsewhere"); old.dead = true; old.close(); } // dead: ignored while it closes
+  online.set(k, ws);
 }
 
 const handlers = {
@@ -176,17 +187,49 @@ const handlers = {
     if (m.v !== 1) return err(ws, "update");
     if (!ID.test(m.id) || !SECRET.test(m.secret)) return err(ws, "id");
     let p = db.player(g.id, m.id);
+    if (p && m.new === true) return err(ws, "idtaken"); // a brand-new id that someone already has: the client makes another
     if (p && !crypto.timingSafeEqual(Buffer.from(p.hash, "hex"), sha(m.secret))) return err(ws, "secret");
     if (!p) {
       if (tooMany("reg", ws.ip, 20, 3600e3)) return err(ws, "slow");
       db.addPlayer(g.id, m.id, sha(m.secret).toString("hex"));
       p = { name: null };
     }
-    ws.g = g; ws.me = { id: m.id, name: p.name };
-    const k = g.id + " " + m.id, old = online.get(k);
-    if (old && old !== ws) { err(old, "elsewhere"); old.dead = true; old.close(); } // dead: ignored while it closes
-    online.set(k, ws);
+    login(ws, g, m.id, p.name);
     send(ws, { t: "me", id: m.id, name: p.name, words: WORDS });
+  },
+  /** "Move to another device": a one-time code for this identity, alive while this socket waits (10 minutes at most).
+   * `real` is this device's map of friends' real names, kept in memory only until the code is used or dropped. */
+  xfer(ws, m) {
+    if (tooMany("xfer", ws.g.id + " " + ws.me.id, 5, 3600e3) || tooMany("xfer", ws.ip, 10, 3600e3)) return err(ws, "slow");
+    if (rooms.size + xfers.size >= MAX_ROOMS) return err(ws, "full");
+    const code = newCode(XCODE_LEN);
+    if (!code) return err(ws, "full");
+    const real = {}, r = m.real && typeof m.real === "object" && !Array.isArray(m.real) ? m.real : {};
+    for (const id of Object.keys(r).slice(0, MAX_REAL)) {
+      const n = ID.test(id) && realName(r[id]);
+      if (n && db.isFriend(ws.g.id, ws.me.id, id)) real[id] = n;
+    }
+    ws.wait = { kind: "xfer", code }; xfers.set(code, { ws, made: Date.now(), real });
+    send(ws, { t: "xcode", code });
+  },
+  /** A new device brings a transfer code instead of saying hello: it gets the identity with a new secret, and the old
+   * secret stops working at once. Wrong codes are limited per address, like code joins but tighter. */
+  xtake(ws, m) {
+    if (ws.me || ws.legacy) return;
+    const g = typeof m.game === "string" && GAMES[m.game];
+    if (!g) return err(ws, "game");
+    if (m.v !== 1) return err(ws, "update");
+    if (tooMany("xtake", ws.ip, 10, 3600e3)) return err(ws, "slow");
+    const code = (typeof m.code === "string" ? m.code : "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, XCODE_LEN), x = xfers.get(code);
+    if (!x || x.ws.g !== g || Date.now() - x.made > WAIT_MS) return err(ws, "nocode");
+    const old = x.ws, id = old.me.id, secret = crypto.randomBytes(32).toString("hex");
+    unwait(old);
+    db.setHash(g.id, id, sha(secret).toString("hex"));
+    send(old, { t: "moved" }); old.dead = true; old.close();
+    login(ws, g, id, db.player(g.id, id).name);
+    send(ws, { t: "xid", id, secret, real: x.real });
+    send(ws, { t: "me", id, name: ws.me.name, words: WORDS });
+    log("moved", g.id);
   },
   name(ws, m) {
     const w = Array.isArray(m.w) ? m.w : [];
@@ -286,9 +329,9 @@ const handlers = {
   },
   top(ws) { send(ws, { t: "top", list: db.top(ws.g.id, 20), me: db.rank(ws.g.id, ws.me.id) }); },
 };
-const NEEDS_NAME = new Set(["host", "join", "queue", "fwait"]);
+const NEEDS_NAME = new Set(["host", "join", "queue", "fwait", "xfer"]);
 const NAMELESS = new Set(["hello", "name", "cancel"]); // all a player without a public name may do
-const FREE = new Set(["hello", "ping"]); // before hello
+const FREE = new Set(["hello", "xtake", "ping"]); // before hello
 const LEGACY = new Set(["host", "join", "m", "leave"]); // what an old client may do
 
 const HEADERS = { "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
@@ -317,7 +360,6 @@ server.headersTimeout = 10000; server.requestTimeout = 10000; // slow handshakes
 // Refused at the handshake, before a socket opens: pages from other sites, too many sockets from one address or in all,
 // and an address that opens sockets too fast. A script can send any Origin header it likes, so the origin check only
 // keeps other web pages out; everything a socket says is checked the same way whatever its origin.
-// Refused at the handshake, before a socket opens: pages from other sites, and too many sockets from one address.
 const verifyClient = (info, done) => {
   if (!originOK(info.origin)) return done(false, 403, "Origin not allowed");
   const ip = ipOf(info.req);
@@ -367,7 +409,7 @@ let lastPurge = 0;
 const sweep = setInterval(() => {
   for (const ws of wss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; ws.ping(); }
   const now = Date.now();
-  for (const r of rooms.values()) if (now - r.made > WAIT_MS) { err(r.ws, "expired"); unwait(r.ws); }
+  for (const r of [...rooms.values(), ...xfers.values()]) if (now - r.made > WAIT_MS) { err(r.ws, "expired"); unwait(r.ws); }
   for (const [k, list] of tries) if (!list.some((t) => now - t < 3600e3)) tries.delete(k);
   if (Object.keys(hits).length) { log("limits", Object.entries(hits).map(([k, n]) => k + "=" + n).join(" ")); for (const k in hits) delete hits[k]; }
   if (now - lastPurge > 3600e3) { lastPurge = now; db.purge(now - 864e5); } // identities that never picked a name, after a day

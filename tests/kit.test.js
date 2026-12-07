@@ -121,3 +121,64 @@ test("a hostile server can't push markup, invisible characters or prototype keys
   assert.deepEqual(get("top")[0].list, [{ name: "?", wins: 0, losses: 0, played: 0 }]);
   h.close(); fake.close();
 });
+
+test("a new identity is a UUID; a clash gets another one by itself; an old 32-hex identity keeps working", async () => {
+  const a = kit("p1", "Ana");
+  assert.match(a.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  a.open(); await a.next("me");
+  // a second device happens to make the same UUID: the server says idtaken and the module retries with a new one
+  const realUUID = globalThis.crypto.randomUUID;
+  let n = 0;
+  globalThis.crypto.randomUUID = () => (n++ === 0 ? a.id : realUUID.call(globalThis.crypto));
+  const b = kit("p1", "Bo");
+  globalThis.crypto.randomUUID = realUUID;
+  assert.equal(b.id, a.id);
+  b.open();
+  await b.next("me");
+  assert.notEqual(b.id, a.id); assert.equal(JSON.parse([...b.store.values()][0]).id, b.id, "the new UUID is the one kept");
+  // an identity saved before UUIDs
+  const store = new Map([["versuskit:coh:old:ws://" + addr + "/", JSON.stringify({ id: "d".repeat(32), secret: "e".repeat(64) })]]);
+  const o = kit("old", "Old", store);
+  assert.equal(o.id, "d".repeat(32));
+  o.open(); await o.next("me");
+  assert.equal(o.id, "d".repeat(32));
+  [a, b, o].forEach((k) => k.close());
+});
+
+test("moving a player: the code on the old device, the identity and friends' real names on the new one", async () => {
+  const a = kit("p1", "Ana"), b = kit("p1", "Bo");
+  a.open(); b.open(); await a.next("me"); await b.next("me");
+  a.setName(["Panda", "Lantern", "Maple"]); b.setName(["Koala", "Lantern", "Maple"]);
+  await a.next("me"); await b.next("me");
+  a.host({}); b.join((await a.next("code")).code, {});
+  await Promise.all([a.next("start"), b.next("start")]);
+  a.addFriend(); await b.next("fask"); b.addFriend();
+  await a.next("real");
+  a.leave();
+  a.moveCode();
+  const { code } = await a.next("xcode");
+  assert.equal(code.length, 8);
+  // the new device has its own (unnamed) player first; a wrong code leaves it as it was
+  const n = kit("p9", "Ana on the tablet");
+  n.open(); await n.next("me");
+  const mine = n.id;
+  n.take("ZZZZZZZZ");
+  assert.equal((await n.next("err")).e, "nocode");
+  await n.next("me");
+  assert.equal(n.id, mine);
+  const aid = a.id;
+  n.take(code);
+  assert.deepEqual(await n.next("moved"), { here: true });
+  assert.equal((await n.next("me")).name, "Panda_Lantern_Maple");
+  assert.equal(n.id, aid);
+  assert.equal(n.label(b.id, "Koala_Lantern_Maple"), "Bo", "the friend's real name came along");
+  assert.deepEqual(await a.next("moved"), { here: false });
+  assert.notEqual(a.id, n.id, "the old device forgot the identity");
+  n.lists();
+  assert.deepEqual((await n.next("lists")).friends.map((f) => f.real), ["Bo"]);
+  // the new device keeps it after a restart
+  const n2 = kit("p9", "x", n.store);
+  n.close(); n2.open();
+  assert.equal((await n2.next("me")).name, "Panda_Lantern_Maple");
+  [a, b, n2].forEach((k) => k.close());
+});

@@ -1,6 +1,6 @@
 # versus-kit
 
-versus-kit is the online part of utopick's small browser games. It pairs two players, by a code, at random or among friends, and relays their match through a small server, so the two devices never talk to each other directly. It also keeps each player's public name, their friends, the players they blocked and a scoreboard per game. Call of Hangul uses it now, and Panic State is meant to be next.
+versus-kit is the online part of utopick's small browser games. It pairs two players, by a code, at random or among friends, and relays their match through a small server, so the two devices never talk to each other directly. It also keeps each player's public name, their friends, the players they blocked and a scoreboard per game, and a player can move all of it to another device with a one-time code. Call of Hangul uses it now, and Panic State is meant to be next.
 
 It is built around one rule: players cannot communicate. There is no chat, no emotes, no pictures and no text of any kind from one player to another. A player is known by a name made of three words from fixed lists, such as `Otter_Kettle_Daisy`, and every game declares exactly which numbers and codes its match messages may hold, so the server drops anything else. [docs/SAFETY.md](docs/SAFETY.md) explains what can and cannot pass, and what still could.
 

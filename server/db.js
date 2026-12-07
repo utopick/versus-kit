@@ -32,6 +32,7 @@ function openDb(file) {
     player: q("SELECT hash, name FROM players WHERE game = ? AND id = ?"),
     add: q("INSERT INTO players (game, id, hash, made) VALUES (?, ?, ?, ?)"),
     name: q("UPDATE players SET name = ? WHERE game = ? AND id = ?"),
+    hash: q("UPDATE players SET hash = ? WHERE game = ? AND id = ?"),
     friend: q("SELECT 1 FROM friends WHERE game = ? AND a = ? AND b = ?"),
     befriend: q("INSERT OR IGNORE INTO friends (game, a, b, made) VALUES (?, ?, ?, ?)"),
     unfriend: q("DELETE FROM friends WHERE game = ? AND a = ? AND b = ?"),
@@ -57,6 +58,8 @@ function openDb(file) {
   return {
     player: (g, id) => s.player.get(g, id),
     addPlayer: (g, id, hash) => s.add.run(g, id, hash, Date.now()),
+    /** a new secret for this identity (moving to another device); the old one stops working */
+    setHash: (g, id, hash) => s.hash.run(hash, g, id),
     /** false when another player has that name */
     setName(g, id, name) {
       try { s.name.run(name, g, id); return true; } catch (e) { if (/UNIQUE/.test(e.message)) return false; throw e; }
